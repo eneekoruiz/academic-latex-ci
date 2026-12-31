@@ -22,7 +22,7 @@ queda**, él la utiliza. No se ha quitado el cliente Overleaf.
   reconciliación y PDF/A opcionales). Herramienta ausente = SKIP
   honesto, nunca falso ok.
 - README honesto: herramienta personal no oficial, dependencias reales.
-- CI propia del repo: tests en Python 3.10 y 3.12.
+- CI propia del repo: workflow de tests (Python 3.10/3.12) escrito pero NO subido: la integración de GitHub devuelve 403 al crear `.github/workflows/ci.yml` (sin permiso de workflows). Subirlo a mano o dar ese permiso.
 
 ## No hecho / a auditar
 
