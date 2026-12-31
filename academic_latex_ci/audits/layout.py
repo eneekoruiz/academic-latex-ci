@@ -9,6 +9,7 @@ Extracts every character bounding box using pypdfium2 / PyMuPDF to detect:
 5. Dead bibliographies and missing typographical penalty configurations.
 """
 
+from bisect import bisect_left
 import re
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -19,86 +20,54 @@ except ImportError:
     pypdfium2 = None
 
 
-def audit_vertical_collisions_on_page(page, page_num: int) -> List[str]:
+def audit_vertical_collisions_on_page(page, page_num: int, tolerance: float = 0.8) -> List[str]:
     """
-    Extracts all characters with exact 2D bounding boxes and baseline positions.
-    Detects any vertical collision where a lower line overlaps or encroaches upon
-    the bounding box of an upper line on the same horizontal slice.
+    Detects lines set so close together that their letters run into each other.
+
+    Letters are grouped into lines by the height of their font, which a comma and a capital
+    share, and only letters that are really one above the other are compared: a superscript
+    or a descender next to a tall letter is not a collision.
     """
-    defects = []
     tp = page.get_textpage()
-    num_chars = tp.count_chars()
-    
     chars = []
-    for idx in range(num_chars):
-        rect = tp.get_char_box(idx)
-        char = tp.get_text_bounded(*rect)
+    for idx in range(tp.count_chars()):
+        char = tp.get_text_range(idx, 1)
         if char.strip():
-            left, bottom, right, top = rect
-            chars.append({
-                "char": char,
-                "left": left,
-                "right": right,
-                "bottom": bottom,
-                "top": top,
-                "height": top - bottom,
-                "center_y": (top + bottom) / 2.0
-            })
-                
-    if not chars:
-        return defects
-        
-    chars.sort(key=lambda c: (-c["center_y"], c["left"]))
-    
-    # Cluster characters into lines by vertical center
+            left, bottom, right, top = tp.get_charbox(idx)
+            _, font_bottom, _, font_top = tp.get_charbox(idx, loose=True)
+            chars.append((-(font_top + font_bottom) / 2, left, right, bottom, top, char))
+    chars.sort()
+
     lines = []
-    current_line = [chars[0]]
-    current_y = chars[0]["center_y"]
-    
-    for c in chars[1:]:
-        if abs(c["center_y"] - current_y) < 3.5:
-            current_line.append(c)
+    for char in chars:
+        if lines and char[0] - lines[-1][0][0] < 3.5:
+            lines[-1].append(char)
         else:
-            lines.append(current_line)
-            current_line = [c]
-            current_y = c["center_y"]
-    if current_line:
-        lines.append(current_line)
-        
-    # Check baseline spacing and bounding box collisions between successive lines
-    for i in range(len(lines) - 1):
-        line_a = lines[i]
-        line_b = lines[i+1]
-        
-        a_bottom = min(c["bottom"] for c in line_a)
-        a_top = max(c["top"] for c in line_a)
-        b_bottom = min(c["bottom"] for c in line_b)
-        b_top = max(c["top"] for c in line_b)
-        
-        # Check horizontal overlap
-        a_left = min(c["left"] for c in line_a)
-        a_right = max(c["right"] for c in line_a)
-        b_left = min(c["left"] for c in line_b)
-        b_right = max(c["right"] for c in line_b)
-        
-        has_horizontal_overlap = not (a_right < b_left or b_right < a_left)
-        
-        if has_horizontal_overlap:
-            # Overlap in Y: upper line bottom is lower than lower line top
-            overlap_pt = b_top - a_bottom
-            if overlap_pt > 0.8:
-                txt_a = "".join(c["char"] for c in line_a)[:35]
-                txt_b = "".join(c["char"] for c in line_b)[:35]
-                defects.append(
-                    f"[PAGE {page_num} COLLISION] Severe vertical line collision detected! "
-                    f"Lines overlap by {overlap_pt:.2f} pt. "
-                    f"Line A: '{txt_a}...' (bottom={a_bottom:.1f}) collides with "
-                    f"Line B: '{txt_b}...' (top={b_top:.1f}). Fix vertical spacing or negative vspace."
-                )
+            lines.append([char])
+
+    defects = []
+    for upper, lower in zip(lines, lines[1:]):
+        upper.sort(key=lambda c: c[1])
+        lower.sort(key=lambda c: c[1])
+        lefts = [c[1] for c in upper]
+        worst = 0.0
+        for _, left, right, _, top, _ in lower:
+            for _, _, upper_right, upper_bottom, _, _ in reversed(upper[:bisect_left(lefts, right)]):
+                if upper_right <= left:
+                    break
+                worst = max(worst, top - upper_bottom)
+        if worst > tolerance:
+            above, below = ("".join(c[5] for c in line)[:35] for line in (upper, lower))
+            defects.append(
+                f"[PAGE {page_num} COLLISION] Severe vertical line collision detected! "
+                f"Lines overlap by {worst:.2f} pt. "
+                f"Line A: '{above}...' collides with Line B: '{below}...'. Fix vertical spacing or negative vspace."
+            )
     return defects
 
 
-def audit_cover_spacing(page) -> List[str]:
+def audit_cover_spacing(page, author_names: Optional[List[str]] = None,
+                        gap_tolerance: float = 4.0) -> List[str]:
     """Audits page 1 (cover) to verify vertical line spacing uniformity in author/title blocks."""
     defects = []
     tp = page.get_textpage()
@@ -112,7 +81,8 @@ def audit_cover_spacing(page) -> List[str]:
     rects.sort(key=lambda r: -r[0][3])
     
     # Audit author block gap consistency
-    author_rects = [r for r in rects if any(name in r[1].lower() for name in ["ruiz", "pardavila", "ouinas", "eneko", "omar"])]
+    names = [n.lower() for n in (author_names or [])]
+    author_rects = [r for r in rects if names and any(name in r[1].lower() for name in names)]
     if len(author_rects) >= 3:
         gaps = []
         for i in range(len(author_rects) - 1):
@@ -121,11 +91,11 @@ def audit_cover_spacing(page) -> List[str]:
             gap = upper_bot - lower_top
             gaps.append(gap)
         
-        if max(gaps) - min(gaps) > 4.0:
+        if max(gaps) - min(gaps) > gap_tolerance:
             defects.append(
                 f"[COVER DEFECT] Irregular author block line spacing detected on Cover Page! "
                 f"Gaps between author lines vary: {[round(g, 1) for g in gaps]} pt. "
-                f"Enforce identical line breaks (e.g. \\\\[0.4em]) for all authors in \\egileak."
+                f"Enforce identical line breaks (e.g. \\\\[0.4em]) for all authors in the cover block."
             )
     return defects
 
@@ -134,7 +104,9 @@ def audit_source_typography(tex_dir: Path) -> List[str]:
     """Source code linting for LaTeX traps that cause typographical and spacing defects."""
     defects = []
     tex_files = [tf for tf in tex_dir.glob("**/*.tex") if not tf.name.startswith(('pandoc', 'test_', '_'))]
-    
+    if not tex_files:
+        return defects
+
     total_cites = 0
     has_bib = False
     has_penalty_setup = False
@@ -180,7 +152,8 @@ def audit_pdf_layout(
     expected_pages: Optional[int] = None,
     std_margin: float = 516.0,
     left_margin_limit: float = 45.0,
-    chapter_margin: float = 585.0
+    chapter_margin: float = 585.0,
+    author_names: Optional[List[str]] = None
 ) -> Tuple[bool, List[str]]:
     """Runs full automated layout audit across all PDF pages and LaTeX source files."""
     if pypdfium2 is None:
@@ -232,7 +205,7 @@ def audit_pdf_layout(
             
         # Check cover spacing on page 1
         if page_num == 1:
-            cover_defects = audit_cover_spacing(page)
+            cover_defects = audit_cover_spacing(page, author_names=author_names)
             defects.extend(cover_defects)
             
     return len(defects) == 0, defects

@@ -1,28 +1,63 @@
 # Academic LaTeX CI
 
-Herramientas y scripts en Python para la auditoría tipográfica automatizada de documentos LaTeX y PDFs académicos, y sincronización con Microsoft Word (.docx).
+[![Tests](https://github.com/eneekoruiz/academic-latex-ci/actions/workflows/ci.yml/badge.svg)](https://github.com/eneekoruiz/academic-latex-ci/actions/workflows/ci.yml)
 
-## Características y Valor Técnico
+Herramienta **personal** (no oficial de ninguna universidad ni de
+Overleaf) para la maquetación completa de documentos LaTeX: compilar,
+auditar el PDF ya compilado en 2D y generar un informe.
 
-- **Auditoría de Maquetación Tipográfica:** Scripts de validación que analizan archivos PDF generados por LaTeX detectando desbordamientos de margen (overfull/underfull hbox), prevención de líneas viudas y huérfanas, y páginas finales con baja cobertura de espacio.
-- **Sincronización Bidireccional:** Pipeline de conversión limpia y extracción de texto estructurado para sincronizar proyectos de Overleaf con entornos Word manteniendo la integridad de fórmulas y tablas.
-- **Integración en CI/CD:** Diseñado para ejecutarse como comprobación automatizada previa a entregas académicas, memorias técnicas o publicaciones científicas.
+## Qué hace de verdad, y qué reutiliza
 
-## Stack Técnico
+Lo diferencial de este repo es solo esto:
 
-- **Lenguaje:** Python 3.10+
-- **Herramientas:** PyMuPDF / pdfplumber, Pandoc, Pytest
+- **Auditoría 2D del PDF compilado** (`audits/layout.py`, pypdfium2):
+  colisiones verticales entre líneas, desbordamiento de márgenes,
+  espaciado irregular del bloque de autores de portada (nombres
+  parametrizables con `--author`) y presupuesto de páginas.
+- **Reconciliación docx↔tex** (`audits/reconciliation.py`): paridad de
+  metadatos y párrafos entre el Word que devuelve el tutor y el fuente.
 
-## Uso Local
+El resto se reutiliza de herramientas maduras, no se reinventa:
+
+| Pieza | Herramienta |
+|---|---|
+| Compilar local | `latexmk` |
+| Compilar en CI | [xu-cheng/latex-action](https://github.com/xu-cheng/latex-action) |
+| Lint del fuente | ChkTeX / [TeXtidote](https://github.com/sylvainhalle/textidote) |
+| Conversión docx↔tex | [Pandoc](https://pandoc.org) |
+| Diff entre versiones | [latexdiff](https://github.com/ftilmann/latexdiff) |
+| Conformidad PDF/A | [veraPDF](https://verapdf.org) (solo si el destino la exige) |
+| Compilar en Overleaf | cliente propio por cookie de sesión (`sync`), uso personal |
+
+## Uso
 
 ```bash
-git clone https://github.com/eneekoruiz/academic-latex-ci.git
-cd academic-latex-ci
-
-python -m venv .venv
-source .venv/bin/activate  # En Windows: .venv\Scripts\activate
 pip install -e .
 
-# Ejecutar auditoría sobre un documento PDF
-python -m academic_latex_ci.audit informe.pdf
+# Flujo completo: compilar -> auditar PDF -> informe
+academic-ci report --main main.tex --expected-pages 40 \
+  --author "Apellido1,Apellido2" --out informe.md --json informe.json
+
+academic-ci build --main main.tex        # latexmk + auditoría 2D
+academic-ci verify                        # solo auditorías: main.pdf o, si no está, el que baja sync
+academic-ci lint main.tex                # ChkTeX/TeXtidote
+academic-ci convert memoria.docx memoria.tex   # Pandoc
+academic-ci diff v1.tex v2.tex           # latexdiff
+academic-ci sync --project-id <id>       # compilar en Overleaf (cookie local .olauth, nunca se sube)
+```
+
+Para CI en el repo de un documento, plantilla lista en
+[`examples/github-actions-documento.yml`](examples/github-actions-documento.yml).
+
+La cookie de Overleaf vive solo en `.olauth` local (en `.gitignore`);
+ningún valor de cookie forma parte de este repositorio.
+
+Los márgenes por defecto (45 y 516 pt) son los de una plantilla concreta. Para
+otro documento, `--left-margin` y `--right-margin`, en puntos.
+
+## Pruebas
+
+```bash
+pip install -e ".[dev]"
+pytest
 ```
