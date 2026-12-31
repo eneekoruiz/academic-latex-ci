@@ -1,0 +1,37 @@
+# Plantilla para el repo de un documento (memoria, artículo): copiar a
+# .github/workflows/maquetacion.yml de ese repo. Flujo completo:
+# compilar (xu-cheng/latex-action) -> lint (ChkTeX) -> auditoría 2D
+# del PDF compilado -> informe como artefacto.
+name: Maquetación completa
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  maquetacion:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lint del fuente (ChkTeX)
+        run: |
+          sudo apt-get update && sudo apt-get install -y chktex
+          chktex -q main.tex || true
+      - name: Compilar (latex-action)
+        uses: xu-cheng/latex-action@v3
+        with:
+          root_file: main.tex
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Auditoría 2D + informe
+        run: |
+          pip install "git+https://github.com/eneekoruiz/academic-latex-ci.git"
+          academic-ci report --pdf main.pdf --tex-dir . \
+            --out informe-maquetacion.md --json informe-maquetacion.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: informe-maquetacion
+          path: |
+            informe-maquetacion.md
+            informe-maquetacion.json
+            main.pdf
