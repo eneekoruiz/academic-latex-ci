@@ -5,6 +5,11 @@ Commands:
   academic-ci init      Initialize pre-push hooks and project verification guards.
   academic-ci verify    Run layout 2D collisions, docx reconciliation, and code cleanliness audits.
   academic-ci sync      Synchronize and compile project against Overleaf Cloud.
+  academic-ci build     Compile locally with latexmk, then audit the PDF.
+  academic-ci report    Full flow: compile -> 2D audit -> Markdown/JSON report.
+  academic-ci lint      ChkTeX/TeXtidote on the .tex sources.
+  academic-ci convert   Pandoc docx<->tex conversion.
+  academic-ci diff      latexdiff between two .tex versions.
 """
 
 import argparse
@@ -17,6 +22,7 @@ from academic_latex_ci.audits.layout import audit_pdf_layout
 from academic_latex_ci.audits.reconciliation import audit_reconciliation
 from academic_latex_ci.audits.code_lint import audit_code_cleanliness
 from academic_latex_ci.core.overleaf import OverleafClient
+from academic_latex_ci.core import tools
 
 
 def cmd_init(args):
@@ -49,7 +55,7 @@ def cmd_init(args):
 def cmd_verify(args):
     """Runs all verification quality gates."""
     root = Path.cwd()
-    pdf_path = Path(args.pdf) if args.pdf else (root / "overleaf_downloaded.pdf")
+    pdf_path = Path(args.pdf) if args.pdf else (root / "main.pdf")
     docx_path = Path(args.docx) if args.docx else None
     tex_dir = Path(args.tex_dir) if args.tex_dir else root
 
@@ -90,7 +96,7 @@ def cmd_verify(args):
         print("\n============================================================")
         print(f"🔍 [Quality Gate 3/3] Running 2D Layout & Collision Audit on '{pdf_path.name}'...")
         print("============================================================")
-        ok, layout_defects = audit_pdf_layout(pdf_path, tex_dir=tex_dir)
+        ok, layout_defects = audit_pdf_layout(pdf_path, tex_dir=tex_dir, expected_pages=getattr(args, "expected_pages", None), author_names=(args.author.split(",") if getattr(args, "author", None) else None))
         if not ok:
             all_defects.extend(layout_defects)
             for d in layout_defects:
@@ -98,7 +104,7 @@ def cmd_verify(args):
         else:
             print("  ✅ [PASS] All pages passed strict layout & typography audit cleanly (0 defects).")
     else:
-        print(f"\n[INFO] PDF '{pdf_path.name}' not found locally. Run 'academic-ci sync' to download and compile.")
+        print(f"\n[INFO] PDF '{pdf_path.name}' not found. Run 'academic-ci build' or 'academic-ci sync'.")
 
     print("\n============================================================")
     if all_defects:
@@ -130,6 +136,81 @@ def cmd_sync(args):
         sys.exit(1)
 
 
+
+def cmd_build(args):
+    ok, out = tools.compile_latex(Path(args.main), Path(args.out_dir) if args.out_dir else None)
+    print(out[-3000:])
+    if not ok:
+        sys.exit(1)
+    pdf = (Path(args.out_dir) if args.out_dir else Path(args.main).parent) / (Path(args.main).stem + ".pdf")
+    ok, defects = audit_pdf_layout(pdf, tex_dir=Path(args.main).parent,
+                                   expected_pages=args.expected_pages,
+                                   author_names=(args.author.split(",") if args.author else None))
+    for d in defects:
+        print(f"  ❌ {d}")
+    print("✅ [PASS] Compilado y auditado sin defectos." if ok else f"❌ [FAIL] {len(defects)} defectos de maquetación.")
+    sys.exit(0 if ok else 1)
+
+
+def cmd_report(args):
+    import json as _json
+    sections, defects = {}, []
+    if args.main:
+        ok, out = tools.compile_latex(Path(args.main))
+        sections["compile"] = {"ok": ok, "tail": out[-2000:]}
+        if not ok:
+            defects.append("La compilación con latexmk ha fallado.")
+    pdf = Path(args.pdf) if args.pdf else Path(args.main).with_suffix(".pdf")
+    if pdf.exists():
+        ok, layout_defects = audit_pdf_layout(pdf, tex_dir=Path(args.tex_dir or "."),
+                                              expected_pages=args.expected_pages,
+                                              author_names=(args.author.split(",") if args.author else None))
+        sections["layout_2d"] = {"ok": ok, "defects": layout_defects}
+        defects.extend(layout_defects)
+    else:
+        sections["layout_2d"] = {"ok": False, "defects": [f"PDF no encontrado: {pdf}"]}
+        defects.append(f"PDF no encontrado: {pdf}")
+    if args.docx and Path(args.docx).exists():
+        ok, recon = audit_reconciliation(Path(args.docx), Path(args.tex_dir or "."))
+        sections["reconciliation"] = {"ok": ok, "defects": recon}
+        defects.extend(recon)
+    tex_files = list(Path(args.tex_dir or ".").glob("**/*.tex"))
+    ok, out = tools.lint_tex(tex_files)
+    sections["lint"] = {"ok": ok, "output": out[-2000:]}
+    if args.pdfa and pdf.exists():
+        ok, out = tools.validate_pdfa(pdf)
+        sections["pdfa"] = {"ok": ok, "output": out[-2000:]}
+    report = {"ok": not defects, "defects": defects, "sections": sections}
+    if args.json:
+        Path(args.json).write_text(_json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    md = ["# Informe de maquetación", "", f"Resultado: {'✅ sin defectos' if not defects else f'❌ {len(defects)} defectos'}", ""]
+    md += [f"- {d}" for d in defects] or ["- Ningún defecto detectado."]
+    md += ["", "## Secciones", ""] + [f"- **{k}**: {'ok' if v.get('ok') else 'revisar'}" for k, v in sections.items()]
+    text = "\n".join(md) + "\n"
+    if args.out:
+        Path(args.out).write_text(text, encoding="utf-8")
+    print(text)
+    sys.exit(0 if not defects else 1)
+
+
+def cmd_lint(args):
+    ok, out = tools.lint_tex([Path(f) for f in args.files] or list(Path(".").glob("**/*.tex")))
+    print(out)
+    sys.exit(0 if ok else 1)
+
+
+def cmd_convert(args):
+    ok, out = tools.convert_pandoc(Path(args.src), Path(args.dst))
+    print(out or ("[OK] " + args.dst if ok else "[FAIL]"))
+    sys.exit(0 if ok else 1)
+
+
+def cmd_diff(args):
+    ok, out = tools.diff_tex(Path(args.old), Path(args.new), Path(args.out))
+    print(out)
+    sys.exit(0 if ok else 1)
+
+
 def main():
     parser = argparse.ArgumentParser(
         prog="academic-ci",
@@ -146,7 +227,41 @@ def main():
     p_verify.add_argument("--pdf", type=str, default=None, help="Path to PDF to audit.")
     p_verify.add_argument("--docx", type=str, default=None, help="Path to reference docx.")
     p_verify.add_argument("--tex-dir", type=str, default=None, help="Path to LaTeX sources.")
+    p_verify.add_argument("--expected-pages", type=int, default=None)
+    p_verify.add_argument("--author", type=str, default=None, help="Comma-separated cover author names.")
     p_verify.set_defaults(func=cmd_verify)
+
+    p_build = subparsers.add_parser("build", help="Compile with latexmk and audit the PDF.")
+    p_build.add_argument("--main", default="main.tex")
+    p_build.add_argument("--out-dir", default=None)
+    p_build.add_argument("--expected-pages", type=int, default=None)
+    p_build.add_argument("--author", default=None)
+    p_build.set_defaults(func=cmd_build)
+
+    p_report = subparsers.add_parser("report", help="Compile -> 2D audit -> report.")
+    p_report.add_argument("--main", default=None)
+    p_report.add_argument("--pdf", default=None)
+    p_report.add_argument("--docx", default=None)
+    p_report.add_argument("--tex-dir", default=".")
+    p_report.add_argument("--expected-pages", type=int, default=None)
+    p_report.add_argument("--author", default=None)
+    p_report.add_argument("--pdfa", action="store_true", help="Also validate PDF/A with veraPDF.")
+    p_report.add_argument("--out", default=None, help="Markdown report path.")
+    p_report.add_argument("--json", default=None, help="JSON report path.")
+    p_report.set_defaults(func=cmd_report)
+
+    p_lint = subparsers.add_parser("lint", help="ChkTeX/TeXtidote on .tex sources.")
+    p_lint.add_argument("files", nargs="*")
+    p_lint.set_defaults(func=cmd_lint)
+
+    p_convert = subparsers.add_parser("convert", help="Pandoc docx<->tex.")
+    p_convert.add_argument("src"); p_convert.add_argument("dst")
+    p_convert.set_defaults(func=cmd_convert)
+
+    p_diff = subparsers.add_parser("diff", help="latexdiff old new.")
+    p_diff.add_argument("old"); p_diff.add_argument("new")
+    p_diff.add_argument("--out", default="diff.tex")
+    p_diff.set_defaults(func=cmd_diff)
 
     # sync
     p_sync = subparsers.add_parser("sync", help="Compile and sync document with Overleaf Cloud.")
