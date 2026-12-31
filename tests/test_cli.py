@@ -109,3 +109,11 @@ def test_lint_without_files_does_not_wait_for_the_keyboard(monkeypatch):
     monkeypatch.setattr(tools.shutil, "which", lambda name: name)
     monkeypatch.setattr(tools.subprocess, "run", lambda *_, **__: pytest.fail("nothing to run"))
     assert tools.lint_tex([])[1].startswith(tools.SKIPPED)
+
+
+def test_the_sources_are_only_judged_when_there_are_any(run, tmp_path):
+    write_pdf(tmp_path / "main.pdf", FINE)
+    assert run("verify")[0] == 0
+    (tmp_path / "main.tex").write_text(r"\documentclass{article}\begin{document}Hi\end{document}", encoding="utf-8")
+    code, out = run("verify")
+    assert code == 1 and "MISSING TYPOGRAPHICAL PENALTIES" in out
