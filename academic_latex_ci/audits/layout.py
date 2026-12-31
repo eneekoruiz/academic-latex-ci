@@ -98,7 +98,8 @@ def audit_vertical_collisions_on_page(page, page_num: int) -> List[str]:
     return defects
 
 
-def audit_cover_spacing(page) -> List[str]:
+def audit_cover_spacing(page, author_names: Optional[List[str]] = None,
+                        gap_tolerance: float = 4.0) -> List[str]:
     """Audits page 1 (cover) to verify vertical line spacing uniformity in author/title blocks."""
     defects = []
     tp = page.get_textpage()
@@ -112,7 +113,8 @@ def audit_cover_spacing(page) -> List[str]:
     rects.sort(key=lambda r: -r[0][3])
     
     # Audit author block gap consistency
-    author_rects = [r for r in rects if any(name in r[1].lower() for name in ["ruiz", "pardavila", "ouinas", "eneko", "omar"])]
+    names = [n.lower() for n in (author_names or [])]
+    author_rects = [r for r in rects if names and any(name in r[1].lower() for name in names)]
     if len(author_rects) >= 3:
         gaps = []
         for i in range(len(author_rects) - 1):
@@ -121,11 +123,11 @@ def audit_cover_spacing(page) -> List[str]:
             gap = upper_bot - lower_top
             gaps.append(gap)
         
-        if max(gaps) - min(gaps) > 4.0:
+        if max(gaps) - min(gaps) > gap_tolerance:
             defects.append(
                 f"[COVER DEFECT] Irregular author block line spacing detected on Cover Page! "
                 f"Gaps between author lines vary: {[round(g, 1) for g in gaps]} pt. "
-                f"Enforce identical line breaks (e.g. \\\\[0.4em]) for all authors in \\egileak."
+                f"Enforce identical line breaks (e.g. \\\\[0.4em]) for all authors in the cover block."
             )
     return defects
 
@@ -180,7 +182,8 @@ def audit_pdf_layout(
     expected_pages: Optional[int] = None,
     std_margin: float = 516.0,
     left_margin_limit: float = 45.0,
-    chapter_margin: float = 585.0
+    chapter_margin: float = 585.0,
+    author_names: Optional[List[str]] = None
 ) -> Tuple[bool, List[str]]:
     """Runs full automated layout audit across all PDF pages and LaTeX source files."""
     if pypdfium2 is None:
@@ -232,7 +235,7 @@ def audit_pdf_layout(
             
         # Check cover spacing on page 1
         if page_num == 1:
-            cover_defects = audit_cover_spacing(page)
+            cover_defects = audit_cover_spacing(page, author_names=author_names)
             defects.extend(cover_defects)
             
     return len(defects) == 0, defects
